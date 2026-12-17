@@ -126,6 +126,27 @@ async def translate_mymemory(text: str, source: str, target: str) -> str:
     return out.strip()
 
 
+def chunk_text(text: str, limit: int = 450) -> list:
+    """Découpe en morceaux de phrases complètes (MyMemory limite à 500 caractères)."""
+    import re
+    sentences = re.findall(r"[^.!?…;\n]+[.!?…;]*\s*|\n+", text) or [text]
+    out, cur = [], ""
+    for s in sentences:
+        while len(s) > limit:
+            cut = s.rfind(" ", 0, limit)
+            cut = cut if cut > 0 else limit
+            out.append((cur + s[:cut]).strip()); cur = ""; s = s[cut:]
+        if len(cur + s) > limit:
+            if cur.strip():
+                out.append(cur.strip())
+            cur = s
+        else:
+            cur += s
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "voice": VOICE, "gemini": bool(GEMINI_API_KEY)}
@@ -144,7 +165,8 @@ async def translate(body: TranslateIn):
         except Exception as e:  # on retombe sur le service gratuit
             print("Gemini en échec, repli :", e)
     try:
-        return {"text": await translate_mymemory(text, body.source, body.target), "engine": "mymemory"}
+        parts = [await translate_mymemory(p, body.source, body.target) for p in chunk_text(text)]
+        return {"text": " ".join(parts), "engine": "mymemory"}
     except Exception as e:
         raise HTTPException(502, f"La traduction a échoué : {e}")
 

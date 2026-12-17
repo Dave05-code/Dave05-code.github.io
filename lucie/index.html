@@ -82,6 +82,7 @@ textarea{border:none;resize:vertical;min-height:110px;font-size:17px;line-height
 .wave input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
 .time{font-size:12px;color:var(--dark-muted);font-variant-numeric:tabular-nums;min-width:34px;text-align:right}
 .actions{display:flex;gap:8px;flex-wrap:wrap}
+.ghost[hidden]{display:none}
 .ghost{flex:1;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--dark-line);background:transparent;color:#fff;font-size:13px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
 .note{font-size:12px;color:var(--dark-muted);margin:0}
 .note.err{color:#FFB4A3}
@@ -296,7 +297,8 @@ const T = {
     localVoice: "Voix du navigateur", localNoDownload: "Le téléchargement de l'audio demande le serveur LUCIE.",
     srvOk: "Serveur joignable. Voix : Vivienne. Gemini : ", yes: "oui", no: "non", srvFail: "Serveur injoignable à cette adresse.",
     srvEmpty: "Aucun serveur : mode de secours.", saved: "Réglages enregistrés", shared: "Partagé",
-    engineGemini: "Traduit avec Gemini", engineMm: "Traduction standard", qcNote: " (sans nuance Québec)"
+    engineGemini: "Traduit avec Gemini", engineMm: "Traduction standard", qcNote: " (sans nuance Québec)",
+    quota: "Le quota gratuit de traduction du jour est atteint. Réessayez demain, ou ajoutez le serveur LUCIE dans les Réglages."
   },
   en: {
     subtitle: "Spanish translation", voicePill: "Voice: Vivienne", settings: "Settings", swap: "Swap languages",
@@ -324,7 +326,8 @@ const T = {
     localVoice: "Browser voice", localNoDownload: "Downloading the audio needs the LUCIE server.",
     srvOk: "Server reachable. Voice: Vivienne. Gemini: ", yes: "yes", no: "no", srvFail: "No server answers at this address.",
     srvEmpty: "No server: fallback mode.", saved: "Settings saved", shared: "Shared",
-    engineGemini: "Translated with Gemini", engineMm: "Standard translation", qcNote: " (no Québec nuance)"
+    engineGemini: "Translated with Gemini", engineMm: "Standard translation", qcNote: " (no Québec nuance)",
+    quota: "Today's free translation quota is used up. Try again tomorrow, or add the LUCIE server in Settings."
   },
   es: {
     subtitle: "traducción al español", voicePill: "Voz: Vivienne", settings: "Ajustes", swap: "Intercambiar idiomas",
@@ -352,7 +355,8 @@ const T = {
     localVoice: "Voz del navegador", localNoDownload: "Descargar el audio requiere el servidor LUCIE.",
     srvOk: "Servidor accesible. Voz: Vivienne. Gemini: ", yes: "sí", no: "no", srvFail: "Ningún servidor responde en esta dirección.",
     srvEmpty: "Sin servidor: modo de respaldo.", saved: "Ajustes guardados", shared: "Compartido",
-    engineGemini: "Traducido con Gemini", engineMm: "Traducción estándar", qcNote: " (sin matiz de Quebec)"
+    engineGemini: "Traducido con Gemini", engineMm: "Traducción estándar", qcNote: " (sin matiz de Quebec)",
+    quota: "Se agotó la cuota gratuita de traducción de hoy. Inténtalo mañana o añade el servidor LUCIE en Ajustes."
   }
 };
 
@@ -496,12 +500,31 @@ async function translate(text, src, target) {
       // serveur injoignable : on bascule en mode de secours
     }
   }
+  const parts = [];
+  for (const piece of chunkText(text, 450)) parts.push(await myMemory(piece, src, target));
+  return { text: parts.join(" ").replace(/\s+\n/g, "\n"), engine: "mymemory" };
+}
+async function myMemory(text, src, target) {
   const url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + LANGS[src].mm + "|" + LANGS[target].mm;
   const r = await fetch(url);
   const d = await r.json();
   const out = d && d.responseData && d.responseData.translatedText;
+  if (String(d && d.responseStatus) === "429" || /USED ALL AVAILABLE/i.test((d && d.responseDetails) || out || "")) {
+    const e = new Error(t("quota")); e.status = 429; throw e;
+  }
   if (!out || String(d.responseStatus) !== "200") throw new Error((d && d.responseDetails) || "translate");
-  return { text: decodeEntities(out), engine: "mymemory" };
+  return decodeEntities(out);
+}
+// Découpe un texte en morceaux de phrases complètes (le service gratuit limite à 500 caractères).
+function chunkText(text, max) {
+  const sentences = text.match(/[^.!?…;\n]+[.!?…;]*[\s\n]*|[\n]+/g) || [text];
+  const out = []; let cur = "";
+  for (let s of sentences) {
+    while (s.length > max) { const cut = s.lastIndexOf(" ", max) > 0 ? s.lastIndexOf(" ", max) : max; out.push((cur + s.slice(0, cut)).trim()); cur = ""; s = s.slice(cut); }
+    if ((cur + s).length > max) { if (cur.trim()) out.push(cur.trim()); cur = s; } else cur += s;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
 }
 function decodeEntities(s) { const ta = document.createElement("textarea"); ta.innerHTML = s; return ta.value; }
 
@@ -523,26 +546,43 @@ function setAudioBlob(blob) {
 function pickLocalVoice(lang) {
   const voices = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
   const base = lang.slice(0, 2);
-  return voices.find((v) => /vivienne/i.test(v.name))
+  return voices.find((v) => /vivienne/i.test(v.name) && /multilingual/i.test(v.name))
+    || voices.find((v) => /vivienne/i.test(v.name) && v.lang && v.lang.slice(0, 2) === base)
     || voices.find((v) => v.lang === lang && /natural|online|neural/i.test(v.name))
     || voices.find((v) => v.lang === lang)
     || voices.find((v) => v.lang && v.lang.slice(0, 2) === base && /natural|online|neural/i.test(v.name))
     || voices.find((v) => v.lang && v.lang.slice(0, 2) === base) || null;
 }
+// À appeler pendant le clic : iPhone et Android n'autorisent la voix qu'après un geste.
+function unlockSpeech() {
+  if (!("speechSynthesis" in window)) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+}
+let localRun = 0;
 function speakLocal(text, lang) {
   if (!("speechSynthesis" in window)) return false;
+  const run = ++localRun;
   speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = LANGS[lang].speech;
+  const pieces = chunkText(text, 180);
+  const total = text.length || 1;
   const v = pickLocalVoice(LANGS[lang].speech);
-  if (v) u.voice = v;
-  u.rate = 0.97;
-  u.onstart = () => { state.speaking = true; setMeta(); setPlayIcon(); };
-  u.onend = u.onerror = () => { state.speaking = false; setMeta(); setPlayIcon(); paintWave(1); };
-  u.onboundary = (e) => { if (e.charIndex != null) paintWave(e.charIndex / Math.max(1, text.length)); };
-  speechSynthesis.speak(u);
+  let done = 0;
+  const finish = () => { if (run !== localRun) return; state.speaking = false; setMeta(); setPlayIcon(); };
+  state.speaking = true; setMeta(); setPlayIcon(); paintWave(0);
+  pieces.forEach((piece, idx) => {
+    const u = new SpeechSynthesisUtterance(piece);
+    u.lang = LANGS[lang].speech;
+    if (v) u.voice = v;
+    u.rate = 0.97;
+    const start = done; done += piece.length + 1;
+    u.onboundary = (e) => { if (run === localRun && e.charIndex != null) paintWave((start + e.charIndex) / total); };
+    u.onend = () => { if (run !== localRun) return; paintWave(Math.min(1, (start + piece.length) / total)); if (idx === pieces.length - 1) finish(); };
+    u.onerror = (e) => { if (e.error !== "interrupted" && e.error !== "canceled") finish(); };
+    speechSynthesis.speak(u);
+  });
   return true;
 }
+function stopLocal() { localRun++; if (window.speechSynthesis) speechSynthesis.cancel(); state.speaking = false; setMeta(); setPlayIcon(); }
 async function prepareVoice(text, lang, autoplay) {
   const job = ++speakJob;
   state.localMode = false;
@@ -553,7 +593,7 @@ async function prepareVoice(text, lang, autoplay) {
       const blob = await fetchVoice(text, lang);
       if (job !== speakJob) return;
       setAudioBlob(blob);
-      $("play").disabled = false; $("seek").disabled = false; $("download").disabled = false;
+      $("play").disabled = false; $("seek").disabled = false; $("download").disabled = false; $("download").hidden = false;
       note("");
       if (autoplay) audio.play().catch(() => {});
       return;
@@ -564,6 +604,7 @@ async function prepareVoice(text, lang, autoplay) {
   }
   // Mode de secours : voix du navigateur
   state.localMode = true;
+  $("download").hidden = true;
   setMeta();
   $("play").disabled = !("speechSynthesis" in window);
   $("seek").disabled = true;
@@ -594,7 +635,7 @@ $("seek").addEventListener("input", (e) => {
 $("play").addEventListener("click", () => {
   if (!state.last) return;
   if (state.localMode) {
-    if (state.speaking) { speechSynthesis.cancel(); state.speaking = false; setMeta(); setPlayIcon(); }
+    if (state.speaking) stopLocal();
     else speakLocal(state.last.out, state.last.tgt);
     return;
   }
@@ -612,7 +653,8 @@ async function run(textOverride) {
   $("go").classList.add("busy"); $("go").disabled = true;
   // Débloque l'audio sur iPhone : la lecture doit démarrer dans le geste de l'utilisateur.
   try { audio.src = SILENT; audio.play().then(() => audio.pause()).catch(() => {}); } catch (e) {}
-  if (window.speechSynthesis) speechSynthesis.cancel();
+  stopLocal();
+  if (!state.server) unlockSpeech();
   note(t("translating"));
   try {
     const res = await translate(text, src, target);
@@ -623,6 +665,7 @@ async function run(textOverride) {
     await prepareVoice(out, target, true);
     if (!$("note").classList.contains("err")) note(engineNote(res.engine, target));
   } catch (e) {
+    resetResult();
     note(e && e.status && e.status < 500 && e.message ? e.message : t("errTranslate"), true);
   } finally {
     busy = false;
@@ -633,6 +676,17 @@ function engineNote(engine, target) {
   if (engine === "gemini") return t("engineGemini");
   if (engine === "mymemory") return t("engineMm") + (target === "fr-CA" ? t("qcNote") : "");
   return "";
+}
+function resetResult() {
+  state.last = null;
+  speakJob++;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  try { audio.pause(); } catch (e) {}
+  state.speaking = false; setMeta(); setPlayIcon();
+  const r = $("result");
+  r.classList.add("empty"); r.textContent = t("emptyResult"); r.removeAttribute("lang");
+  ["play", "seek", "copy", "download", "share"].forEach((id) => { $(id).disabled = true; });
+  buildWave("lucie"); paintWave(0); $("time").textContent = "0:00";
 }
 function showResult() {
   const r = $("result");
@@ -798,6 +852,8 @@ function renderHistory() {
     play.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>';
     play.addEventListener("click", () => {
       try { audio.src = SILENT; audio.play().then(() => audio.pause()).catch(() => {}); } catch (e) {}
+      stopLocal();
+      if (!state.server) unlockSpeech();
       state.last = { ...item };
       showResult(); note(engineNote(item.engine, item.tgt));
       prepareVoice(item.out, item.tgt, true);
